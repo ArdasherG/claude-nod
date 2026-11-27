@@ -865,19 +865,90 @@ def inbox_take(since, reply_to=None):
         return None
 
 
-def pending_put(rid, chat_id, message_id, text):
+KEY_FIELDS = ("command", "file_path", "notebook_path", "url", "pattern", "path",
+              "query")
+
+
+def request_key(tool_name, tool_input):
+    """Отпечаток запроса: инструмент и его главное поле.
+
+    По нему событие «инструмент выполнился» находит свой вопрос. Целиком
+    tool_input не сравниваем: Claude Code может дополнить его по пути.
+    """
+    data = tool_input if isinstance(tool_input, dict) else {}
+    main = ""
+    for field in KEY_FIELDS:
+        if data.get(field):
+            main = str(data[field])
+            break
+    if not main:
+        try:
+            main = json.dumps(data, ensure_ascii=False, sort_keys=True)
+        except Exception:
+            main = str(data)
+    return "%s|%s" % (tool_name or "?", main.strip())
+
+
+def pending_put(rid, chat_id, message_id, text, session=None, key=None):
     """Запоминает отправленный вопрос, чтобы потом убрать у него кнопки.
 
-    Если ответить в терминале, Claude Code убивает процесс хука и переписать
-    сообщение тот уже не успевает. Запись остаётся — её подберёт следующий
-    запуск и уберёт кнопки у вопроса, который давно решён.
+    Если ответить в терминале, процесс хука может остаться висеть или быть
+    убитым. Запись позволяет другим хукам закрыть вопрос сразу (по session
+    и key), а следующему запуску — подобрать брошенный.
     """
     try:
         _write_json(STATE_DIR / ("pending-%s.json" % rid),
                     {"pid": os.getpid(), "chat_id": chat_id,
-                     "message_id": message_id, "text": text, "ts": time.time()})
+                     "message_id": message_id, "text": text, "ts": time.time(),
+                     "session": session, "key": key})
     except Exception as exc:
         debug("вопрос не записан: %s" % exc)
+
+
+def close_answered(token, session, key=None, note="⌨️ Решено в терминале в %s"):
+    """Закрывает вопросы сессии, на которые ответили мимо Telegram.
+
+    key задан — закрываем самый старый вопрос с этим отпечатком (инструмент
+    выполнился, значит его разрешили). key не задан — все вопросы сессии:
+    ход кончился или человек пишет в терминале, ждать нечего.
+    Сообщение правим сами и сразу, а ждущему процессу кладём на полочку
+    знак «t» — он завершится молча, ничего не решая за человека.
+    Возвращает число закрытых вопросов.
+    """
+    if not session:
+        return 0
+    found = []
+    try:
+        for item in STATE_DIR.glob("pending-*.json"):
+            try:
+                data = json.loads(item.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if data.get("session") != session:
+                continue
+            if key is not None and data.get("key") != key:
+                continue
+            found.append((float(data.get("ts") or 0), item, data))
+    except Exception as exc:
+        debug("вопросы не прочитаны: %s" % exc)
+        return 0
+    found.sort(key=lambda row: row[0])
+    if key is not None:
+        found = found[:1]
+    closed = 0
+    for _ts, item, data in found:
+        rid = item.stem[len("pending-"):]
+        try:
+            item.unlink()                  # сначала снять: нажатия станут ничьими
+        except OSError:
+            continue                       # уже закрыл кто-то другой
+        mailbox_put(rid, {"action": "t"})
+        if token:
+            edit(token, data.get("chat_id"), data.get("message_id"),
+                 (data.get("text") or "") + "\n\n" + (note % time.strftime("%H:%M")))
+        closed += 1
+        debug("закрыл вопрос %s, решённый в терминале" % rid)
+    return closed
 
 
 def pending_drop(rid):

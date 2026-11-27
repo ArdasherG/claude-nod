@@ -43,6 +43,7 @@
 | `tg_approve.py` | хук `PermissionRequest`: вопрос с кнопками и решение |
 | `tg_notify.py` | хук `Stop`: ответ целиком и необязательный ответ с телефона |
 | `tg_session.py` | хук `SessionStart`: проверяет, что одобрения вообще заработают |
+| `tg_close.py` | хуки `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`: сразу закрывают вопрос в Telegram, если ответили в терминале |
 | `tg_common.py` | общая часть: Telegram API, файлы состояния, разметка |
 | `tg_toggle.py` | включить и выключить бота одной командой |
 | `get_chat_id.py` | помощник: узнать свой `chat_id` |
@@ -116,7 +117,22 @@ python get_chat_id.py
         }
       ]
     }
-  ]
+  ],
+  "PostToolUse": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "C:\\Users\\Neo\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "args": ["C:\\путь\\к\\проекту\\tg_close.py"],
+          "timeout": 15,
+          "async": true
+        }
+      ]
+    }
+  ],
+  "PostToolUseFailure": [ … то же самое с tg_close.py … ],
+  "UserPromptSubmit":   [ … то же самое с tg_close.py … ]
 }
 ```
 
@@ -132,6 +148,13 @@ python get_chat_id.py
 - `matcher: ".*"` — на все инструменты. Чтобы сообщений было меньше, сузьте до
   `"Bash|PowerShell|Edit|Write"`.
 - `Stop` и `SessionStart` необязательны, но полезны.
+- `PostToolUse`, `PostToolUseFailure` и `UserPromptSubmit` с `tg_close.py`
+  тоже необязательны. Без них вопрос, на который вы ответили в терминале,
+  висит в Telegram с кнопками до таймаута. С ними он сразу переписывается на
+  «⌨️ Решено в терминале»: разрешили — закрывается, как только команда
+  выполнилась; запретили — когда вы напишете Claude следующее сообщение или
+  ход закончится. `async: true` — чтобы хук не задерживал ни одну команду;
+  без открытых вопросов он выходит сразу.
 
 На macOS и Linux то же самое, только пути обычные:
 `"command": "/usr/bin/python3"`, `"args": ["/home/вы/проект/tg_approve.py"]`.

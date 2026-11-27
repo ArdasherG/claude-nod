@@ -1297,5 +1297,127 @@ class NotifyFixTest(StateCase):
         self.assertEqual(calls, [])
 
 
+# --------------------------------------------------------------------------- #
+# Закрытие вопросов, решённых в терминале
+# --------------------------------------------------------------------------- #
+
+import tg_close as cl           # noqa: E402
+
+
+class CloseAnsweredTest(StateCase):
+    def setUp(self):
+        super().setUp()
+        self.edits = []
+        saved = tg.edit
+        tg.edit = lambda token, chat, msg, text, **k: self.edits.append((msg, text)) or True
+        self.addCleanup(setattr, tg, "edit", saved)
+
+    def put(self, rid, session, key, ts):
+        tg.pending_put(rid, 1, int(ts), "вопрос " + rid, session=session, key=key)
+        path = tg.STATE_DIR / ("pending-%s.json" % rid)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["ts"] = ts
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_key_uses_main_field(self):
+        a = tg.request_key("Bash", {"command": "git push", "description": "x"})
+        b = tg.request_key("Bash", {"command": "git push", "description": "другое",
+                                    "timeout": 5})
+        self.assertEqual(a, b, "дополнительные поля не должны мешать сопоставлению")
+        self.assertNotEqual(a, tg.request_key("PowerShell", {"command": "git push"}))
+        self.assertNotEqual(a, tg.request_key("Bash", {"command": "git pull"}))
+        self.assertEqual(tg.request_key("Read", {"file_path": "/a"}), "Read|/a")
+
+    def test_tool_ran_closes_only_oldest_matching(self):
+        key = tg.request_key("Bash", {"command": "ls"})
+        self.put("aaaa0001", "S1", key, 100)
+        self.put("aaaa0002", "S1", key, 200)
+        self.put("aaaa0003", "S1", "Bash|pwd", 50)
+        self.assertEqual(tg.close_answered("t", "S1", key), 1)
+        left = sorted(p.stem for p in tg.STATE_DIR.glob("pending-*.json"))
+        self.assertEqual(left, ["pending-aaaa0002", "pending-aaaa0003"])
+        self.assertEqual(tg.mailbox_take("aaaa0001"), {"action": "t"})
+        self.assertEqual(len(self.edits), 1)
+        self.assertIn("Решено в терминале", self.edits[0][1])
+
+    def test_turn_end_closes_whole_session_only(self):
+        self.put("bbbb0001", "S1", "Bash|ls", 100)
+        self.put("bbbb0002", "S1", "Read|/a", 110)
+        self.put("bbbb0003", "S2", "Bash|ls", 120)
+        self.assertEqual(tg.close_answered("t", "S1"), 2)
+        left = [p.stem for p in tg.STATE_DIR.glob("pending-*.json")]
+        self.assertEqual(left, ["pending-bbbb0003"], "чужую сессию не трогаем")
+
+    def test_no_session_closes_nothing(self):
+        self.put("cccc0001", None, "Bash|ls", 100)
+        self.assertEqual(tg.close_answered("t", None), 0)
+        self.assertEqual(tg.close_answered("t", ""), 0)
+
+    def test_notify_records_are_untouched(self):
+        # Ожидание ответа после хода записывается без сессии — его не закрываем.
+        tg.pending_put("dddd0001", 1, 5, "ответ Claude")
+        self.assertEqual(tg.close_answered("t", "S1"), 0)
+
+    def test_closed_question_becomes_orphan_for_presses(self):
+        self.put("eeee0001", "S1", "Bash|ls", 100)
+        tg.close_answered("t", "S1")
+        self.assertFalse(tg.is_pending("eeee0001"))
+
+    def test_waiting_process_quits_silently(self):
+        tg.mailbox_put("ffff0001", {"action": "t"})
+        ask = ap.Ask(token="t", chat_id="1", chat=1, msg=5, rid="ffff0001",
+                     text="вопрос", base={"tool": "Bash"}, detail="ls",
+                     started=time.time(), always=None, session_rule=None)
+        out = io.StringIO()
+        saved = sys.stdout
+        sys.stdout = out
+        try:
+            decided = ap.handle(ask, time.time() + 5)
+        finally:
+            sys.stdout = saved
+        self.assertTrue(decided, "иначе после ожидания пришла бы надпись «время вышло»")
+        self.assertEqual(out.getvalue(), "", "решать за человека нельзя")
+        self.assertEqual(self.edits, [], "сообщение уже переписал закрывший")
+        entry = json.loads(tg.LOG_PATH.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(entry["via"], "terminal")
+
+    def run_hook(self, payload):
+        saved_in, saved_env = sys.stdin, tg.read_env
+        sys.stdin = io.StringIO(json.dumps(payload))
+        tg.read_env = lambda: {"TG_TOKEN": "t"}
+        try:
+            cl.main()
+        finally:
+            sys.stdin, tg.read_env = saved_in, saved_env
+
+    def test_hook_post_tool_use(self):
+        self.put("abab0001", "S1", tg.request_key("Bash", {"command": "ls"}), 100)
+        self.put("abab0002", "S1", tg.request_key("Bash", {"command": "pwd"}), 100)
+        self.run_hook({"hook_event_name": "PostToolUse", "session_id": "S1",
+                       "tool_name": "Bash", "tool_input": {"command": "ls"},
+                       "tool_use_id": "toolu_1"})
+        left = [p.stem for p in tg.STATE_DIR.glob("pending-*.json")]
+        self.assertEqual(left, ["pending-abab0002"])
+
+    def test_hook_prompt_submit_closes_all(self):
+        self.put("acac0001", "S1", "Bash|ls", 100)
+        self.put("acac0002", "S1", "Bash|pwd", 100)
+        self.run_hook({"hook_event_name": "UserPromptSubmit", "session_id": "S1",
+                       "prompt": "нет, сделай иначе"})
+        self.assertEqual(list(tg.STATE_DIR.glob("pending-*.json")), [])
+
+    def test_hook_without_questions_reads_nothing(self):
+        class Boom(io.StringIO):
+            def read(self, *a):
+                raise AssertionError("без открытых вопросов вход не читаем")
+
+        saved = sys.stdin
+        sys.stdin = Boom()
+        try:
+            cl.main()
+        finally:
+            sys.stdin = saved
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

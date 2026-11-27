@@ -542,7 +542,8 @@ def main():
     tg.debug("отправлено сообщение %s, запрос %s" % (message_id, rid))
     # Если ответят в терминале, нас убьют и кнопки останутся висеть —
     # запись позволит следующему запуску их убрать.
-    tg.pending_put(rid, chat_for_edit, message_id, text)
+    tg.pending_put(rid, chat_for_edit, message_id, text, session=session_id,
+                   key=tg.request_key(tool_name, tool_input))
 
     ask = Ask(token=token, chat_id=chat_id, chat=chat_for_edit, msg=message_id,
               rid=rid, text=text, base=base, detail=detail, started=time.time(),
@@ -578,6 +579,9 @@ def handle(ask, deadline):
         action = data.get("action")
         chat = data.get("chat_id") or ask.chat
         msg = data.get("message_id") or ask.msg
+
+        if action == "t":
+            return closed_elsewhere(ask)
 
         if action == "a":
             return finish(ask, "allow", "✅ Разрешено в %s" % stamp(), "allowed",
@@ -630,6 +634,17 @@ def handle(ask, deadline):
     return False
 
 
+def closed_elsewhere(ask):
+    """На вопрос ответили в терминале: решение уже принято без нас.
+
+    Ничего не печатаем — Claude Code этот ответ больше не ждёт, а угадывать
+    за человека нельзя. Сообщение уже переписал тот, кто нас закрыл.
+    """
+    tg.log(dict(ask.base, decision="none", via="terminal", rid=ask.rid,
+                detail=ask.detail, waited=int(time.time() - ask.started)))
+    return True
+
+
 def deny_with_reason(ask, chat, msg, deadline):
     """Просит написать причину отказа; её текст уходит обратно в Claude."""
     tg.edit(ask.token, chat, msg,
@@ -639,6 +654,9 @@ def deny_with_reason(ask, chat, msg, deadline):
     kind, data = tg.wait(ask.token, ask.chat_id, limit, rid=ask.rid,
                          want_text=True, reply_to=msg)
     stamp = time.strftime("%H:%M")
+
+    if kind == "press" and data.get("action") == "t":
+        return closed_elsewhere(ask)
 
     if kind == "press" and data.get("action") == "a":
         # Передумали и нажали «Разрешить» — уважаем последнее действие.

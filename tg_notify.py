@@ -166,6 +166,9 @@ def main():
     # Команды слушаем в конце каждого хода, в любом состоянии: иначе /off
     # прочитать некому, пока никто не ждёт ответа, а /on — пока бот выключен.
     tg.prepare_state_dir()
+    # Ход закончился — значит, ни один вопрос этой сессии уже не ждёт ответа.
+    # Те, что ещё висят в Telegram, решили в терминале.
+    tg.close_answered(token, payload.get("session_id"))
     tg.poll_commands(token, chat_id)
     env = tg.read_env()                    # команда могла только что всё изменить
     if not tg.enabled(env):
