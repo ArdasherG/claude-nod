@@ -600,8 +600,35 @@ def sticker_mode(env, stickers=None):
     return "all" if have else "off"
 
 
-def sticker(token, chat_id, name, mode="off", quiet=False, stickers=None):
+STICKER_GAP = 90       # стикер-«вопрос» не чаще раза в столько секунд
+
+
+def last_sticker():
+    """(время, имя) последнего отправленного стикера; (0, "") если не было."""
+    try:
+        data = json.loads((STATE_DIR / "last-sticker.json").read_text(encoding="utf-8"))
+        return float(data.get("ts", 0)), str(data.get("name", ""))
+    except Exception:
+        return 0.0, ""
+
+
+def _mark_sticker(name):
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        (STATE_DIR / "last-sticker.json").write_text(
+            json.dumps({"ts": time.time(), "name": name}), encoding="utf-8")
+    except Exception as exc:
+        debug("отметка стикера не записана: %s" % exc)
+
+
+def sticker(token, chat_id, name, mode="off", quiet=False, stickers=None,
+            gap=None, unless_after=None):
     """Отправляет стикер события, если он задан и режим это позволяет.
+
+    gap — не отправлять, если любой стикер уже уходил за последние gap секунд:
+    пачка вопросов подряд даёт один стикер, а не пять.
+    unless_after — не отправлять, если после этого момента уже был другой
+    стикер: запоздалое «время вышло» не должно прилетать посреди новых событий.
 
     Любая ошибка глотается: стикер — украшение, из-за него хук падать не должен.
     """
@@ -614,12 +641,21 @@ def sticker(token, chat_id, name, mode="off", quiet=False, stickers=None):
     file_id = table.get(name)
     if not file_id:
         return False
+    if gap or unless_after:
+        last_ts, _ = last_sticker()
+        if gap and time.time() - last_ts < gap:
+            debug("стикер %s пропущен: предыдущий был недавно" % name)
+            return False
+        if unless_after and last_ts > unless_after:
+            debug("стикер %s пропущен: после вопроса были другие события" % name)
+            return False
     try:
         api(token, "sendSticker", {
             "chat_id": chat_id,
             "sticker": file_id,
             "disable_notification": bool(quiet),
         }, timeout=10)
+        _mark_sticker(name)
         return True
     except TgFail as exc:
         debug("стикер %s не отправлен: %s" % (name, exc))

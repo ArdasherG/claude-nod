@@ -225,8 +225,9 @@ def main():
 
     stickers = tg.load_stickers()
     smode = tg.sticker_mode(env, stickers)
+    # Сразу после стикера-решения второй («жду ответа») — лишний шум.
     tg.sticker(token, chat_id, "waiting_reply" if can_ask else "done",
-               smode, stickers=stickers)
+               smode, stickers=stickers, gap=tg.STICKER_GAP)
 
     try:
         sent = tg.send_parts(token, chat_id, head + "\n" + body + tail,

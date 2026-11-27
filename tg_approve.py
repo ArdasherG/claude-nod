@@ -78,10 +78,10 @@ DENY_FLAG = re.compile(
 # Разбор запроса
 # --------------------------------------------------------------------------- #
 
-def pic(name, quiet=False, mode=None):
+def pic(name, quiet=False, mode=None, **limits):
     """Отправляет стикер события. Молча ничего не делает, если он не задан."""
     tg.sticker(_TOKEN, _CHAT, name, mode or _SMODE, quiet=quiet,
-               stickers=_STICKERS)
+               stickers=_STICKERS, **limits)
 
 
 def program(word):
@@ -528,7 +528,8 @@ def main():
     text = build_text(payload, rid, always_label)
     keyboard = keyboard_for(rid, always_label, bool(session_rule))
 
-    pic(sticker_for_request(tool_name, tool_input), quiet=True)
+    # Claude часто просит несколько разрешений подряд — стикер только к первому.
+    pic(sticker_for_request(tool_name, tool_input), quiet=True, gap=tg.STICKER_GAP)
     try:
         sent = tg.send(token, chat_id, text, keyboard=keyboard)
     except tg.TgFail as exc:
@@ -557,7 +558,9 @@ def main():
         tg.edit(token, chat_for_edit, message_id,
                 text + "\n\n⏳ Время истекло в %s — вопрос ушёл в терминал"
                 % time.strftime("%H:%M"))
-        pic("timeout")
+        # Часто на вопрос уже ответили в терминале и работа ушла дальше:
+        # тогда стикер «время вышло» спустя пять минут только путает.
+        pic("timeout", quiet=True, unless_after=ask.started)
 
 
 def handle(ask, deadline):

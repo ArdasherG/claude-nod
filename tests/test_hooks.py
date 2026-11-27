@@ -795,6 +795,76 @@ class StickerTest(StateCase):
         finally:
             tg.api = saved
 
+    def capture(self):
+        sent = []
+        saved = tg.api
+        tg.api = lambda token, method, payload, timeout=30: sent.append(
+            payload.get("sticker"))
+        self.addCleanup(setattr, tg, "api", saved)
+        return sent
+
+    def test_burst_of_questions_gives_one_sticker(self):
+        sent = self.capture()
+        table = {"ask_bash": "A", "ask_edit": "E"}
+        for name in ("ask_bash", "ask_edit", "ask_bash"):
+            tg.sticker("t", "1", name, "all", stickers=table, gap=tg.STICKER_GAP)
+        self.assertEqual(sent, ["A"])
+
+    def test_gap_counts_decisions_too(self):
+        # «Разрешено», а следом сразу «жду» — второй не нужен.
+        sent = self.capture()
+        table = {"allowed": "OK", "waiting_reply": "W"}
+        tg.sticker("t", "1", "allowed", "all", stickers=table)
+        tg.sticker("t", "1", "waiting_reply", "all", stickers=table,
+                   gap=tg.STICKER_GAP)
+        self.assertEqual(sent, ["OK"])
+
+    def test_gap_expires(self):
+        sent = self.capture()
+        table = {"ask_bash": "A"}
+        tg.sticker("t", "1", "ask_bash", "all", stickers=table)
+        (tg.STATE_DIR / "last-sticker.json").write_text(
+            json.dumps({"ts": time.time() - tg.STICKER_GAP - 1, "name": "ask_bash"}),
+            encoding="utf-8")
+        tg.sticker("t", "1", "ask_bash", "all", stickers=table, gap=tg.STICKER_GAP)
+        self.assertEqual(sent, ["A", "A"])
+
+    def test_decisions_are_never_throttled(self):
+        sent = self.capture()
+        table = {"ask_bash": "A", "allowed": "OK"}
+        tg.sticker("t", "1", "ask_bash", "all", stickers=table)
+        tg.sticker("t", "1", "allowed", "all", stickers=table)
+        tg.sticker("t", "1", "allowed", "all", stickers=table)
+        self.assertEqual(sent, ["A", "OK", "OK"])
+
+    def test_late_timeout_is_skipped_after_other_events(self):
+        sent = self.capture()
+        table = {"timeout": "T", "allowed": "OK"}
+        asked = time.time() - 1
+        tg.sticker("t", "1", "allowed", "all", stickers=table)   # жизнь пошла дальше
+        tg.sticker("t", "1", "timeout", "all", stickers=table, unless_after=asked)
+        self.assertEqual(sent, ["OK"])
+
+    def test_timeout_sent_when_nothing_happened(self):
+        sent = self.capture()
+        table = {"timeout": "T"}
+        tg.sticker("t", "1", "timeout", "all", stickers=table,
+                   unless_after=time.time() - 1)
+        self.assertEqual(sent, ["T"])
+
+    def test_failed_send_does_not_count(self):
+        saved = tg.api
+
+        def boom(*a, **k):
+            raise tg.TgFail(500, "упало")
+
+        tg.api = boom
+        try:
+            tg.sticker("t", "1", "ask_bash", "all", stickers={"ask_bash": "A"})
+        finally:
+            tg.api = saved
+        self.assertEqual(tg.last_sticker(), (0.0, ""))
+
     def test_every_event_has_a_kind(self):
         for name, kind in tg.STICKER_EVENTS:
             self.assertIn(kind, ("ask", "decision", "life"), name)
